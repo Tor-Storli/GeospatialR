@@ -1,0 +1,2287 @@
+---
+title: "Geospatial Rendering & Coordinate Reference Systems in R"
+subtitle: "A Complete Tutorial: Maps, Datums, CRS Transformations, and Interactive Visualization"
+author: "Tor Storli and <br> Claude Sonnet 4.6 (Anthropic's AI assistant)"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: right
+    toc-title: "Contents"
+    theme: cosmo
+    code-fold: true
+    code-tools: true
+    code-copy: true
+    highlight-style: github
+    fig-width: 9
+    fig-height: 6
+    fig-align: center
+    embed-resources: true
+    css: styles.css
+execute:
+  warning: false
+  message: false
+  echo: true
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# Install packages if not already installed
+pkgs <- c("sf", "ggplot2", "leaflet", "rnaturalearth",
+          "rnaturalearthdata", "dplyr", "tidyr", "scales",
+          "viridis", "htmlwidgets", "patchwork")
+
+installed <- rownames(installed.packages())
+to_install <- pkgs[!pkgs %in% installed]
+if (length(to_install) > 0) install.packages(to_install)
+
+library(sf)
+library(ggplot2)
+library(leaflet)
+library(rnaturalearth)
+library(rnaturalearthdata)
+library(dplyr)
+library(scales)
+library(viridis)
+```
+
+------------------------------------------------------------------------
+
+# 1. Introduction to Geospatial Data in R
+
+Geospatial analysis sits at the intersection of geography, mathematics,
+and data science. Before we can render beautiful maps, we need to
+understand **how the Earth is described mathematically** — that is, how
+we construct a model of the Earth's surface so that a point in the real
+world maps unambiguously to a pair of numbers in a computer.
+
+This tutorial covers:
+
+- What a **datum** is, and how it is constructed
+- **Latitude and longitude** — definition and intuition
+- The **WGS84** coordinate system used by GPS, Google Maps, and Bing
+  Maps
+- Converting **degrees, minutes, seconds (DMS)** → **decimal degrees
+  (DD)**
+- **Coordinate Reference Systems (CRS)** and projections with the `sf`
+  package
+- Beautiful static maps with `ggplot2 + geom_sf`
+- Interactive maps with `leaflet`
+
+For a more detailed explanation check out this video:\
+[Geospatial Data in SQL Server -
+Part1](https://www.youtube.com/watch?v=tu7ae8oSMRY&t=1128s)
+
+------------------------------------------------------------------------
+
+# 2. Package Overview — What Each Library Does
+
+Before diving into the technical content, it helps to understand *why*
+each package is loaded and what role it plays in this tutorial. You
+already know **ggplot2** and **dplyr**, so this section focuses on the
+remaining six packages.
+
+## 2.1 `sf` — Simple Features
+
+**The single most important package in this tutorial.**
+
+Think of `sf` as R's way of understanding *geography*. Normally, R
+thinks of data as rows and columns. `sf` adds a special column called
+`geometry` that holds shapes — points, lines, and polygons — and it
+knows those shapes live on a round Earth.
+
+**Where it appears in this document:**
+
+- `st_crs()` looks up what coordinate system your data is in (e.g. "is
+  this WGS84?")
+- `st_transform()` *reprojects* data — switching from one coordinate
+  system to another (like converting from GPS degrees to a metre-based
+  system for Ohio)
+- `st_buffer()` draws the 50 km ring around Columbus — but only *after*
+  projecting into UTM metres first, because you cannot measure 50 km in
+  degrees
+- `geom_sf()` is ggplot2's bridge to `sf` objects — it knows how to draw
+  whatever shape is in the geometry column
+
+> **Plain English:** `sf` makes R location-aware. The official
+> documentation can feel dense because it assumes GIS background — but
+> at its core, it just adds shapes and coordinates to your normal data
+> frames.
+
+## 2.2 `leaflet` — Interactive Web Maps
+
+**Your interactive map engine.**
+
+Leaflet is a JavaScript mapping library wrapped for R. It pulls in live
+map tiles from providers like OpenStreetMap, CartoDB, or Esri — just
+like embedding a Google Map in a webpage — and lets viewers zoom, pan,
+and click.
+
+**Where it appears in this document:**
+
+- `addTiles()` loads the base map layer
+- `addMarkers()` drops location pins with popups
+- `addPolygons()` draws the choropleth of US states coloured by area
+- `addCircleMarkers()` draws proportional population bubbles for world
+  cities
+
+> **Key rule:** Leaflet always expects coordinates in **WGS84
+> (EPSG:4326)**. Before handing any `sf` object to leaflet, always call
+> `st_transform(..., 4326)` first.
+
+## 2.3 `rnaturalearth` + `rnaturalearthdata` — Your Free Built-in Atlas
+
+**These two packages work as a pair.** `rnaturalearth` is the tool;
+`rnaturalearthdata` is the data it reads. Together they provide
+ready-to-use shapefiles for countries, states, coastlines, and rivers —
+no external downloads required.
+
+**Where they appear in this document:**
+
+- `ne_countries()` loads the entire world as `sf` polygons — used in all
+  four projection comparisons
+- `ne_states()` pulls individual US states — used for the Ohio buffer
+  map and the US choropleth
+- The argument `returnclass = "sf"` tells it to return a modern `sf`
+  object so it works seamlessly with everything else
+
+## 2.4 `scales` — Number Formatting
+
+**A small but essential utility package.**
+
+`scales` makes axis labels and legend labels look human-readable.
+Without it you'd see raw numbers like `1000000`; with it you get
+`1,000,000`.
+
+**Where it appears in this document:**
+
+- `scales::comma` formats the population legend ticks in the world map
+  (Section 7) with thousands separators
+- `alpha()` makes the red Columbus buffer circle semi-transparent
+
+You will rarely call `scales` functions directly — they are mostly
+passed *into* ggplot2's `scale_*` functions as the `labels =` argument.
+
+## 2.5 `viridis` — Colourblind-Friendly Palettes
+
+**Perceptually uniform, colourblind-safe colour gradients.**
+
+`viridis` provides a set of carefully designed colour scales (viridis,
+plasma, magma, inferno, cividis) where the visual difference between
+colours matches the actual data difference — and they remain readable
+for people with colour blindness.
+
+**Where it appears in this document:**
+
+- `scale_fill_viridis_c()` colours the world population choropleth using
+  the `"plasma"` palette (yellow → orange → purple)
+- `colorNumeric("plasma", ...)` applies the same palette inside leaflet
+  for the city population circles
+- The `_c` suffix means *continuous* data; use `_d` for
+  discrete/categorical variables
+
+## 2.6 Quick Reference Summary
+
+| Package | One-line job | Key function(s) in this tutorial |
+|------------------------|------------------------|------------------------|
+| `sf` | Makes R understand geography & shapes | `st_crs()`, `st_transform()`, `st_buffer()` |
+| `leaflet` | Interactive, zoomable web maps | `addTiles()`, `addPolygons()`, `addMarkers()` |
+| `rnaturalearth` | Free world/country/state shapefiles | `ne_countries()`, `ne_states()` |
+| `rnaturalearthdata` | The data that `rnaturalearth` reads | *(loaded silently in background)* |
+| `scales` | Human-readable number formatting | `comma`, `alpha()` |
+| `viridis` | Colourblind-safe colour palettes | `scale_fill_viridis_c()` |
+
+The general flow of this entire tutorial follows a clear pipeline:
+**`rnaturalearth`** fetches the geographic shapes → **`sf`** handles
+projections and geometry calculations → **`ggplot2`** + **`viridis`** +
+**`scales`** compose beautiful static maps → **`leaflet`** makes them
+interactive and explorable in the browser.
+
+------------------------------------------------------------------------
+
+# 3. The Earth's Shape — Why We Need a Datum
+
+## 3.1 The Geoid
+
+The Earth is not a perfect sphere. It bulges at the equator (equatorial
+radius ≈ 6,378 km) and is flattened at the poles (polar radius ≈ 6,357
+km). But even an ellipsoid is an idealisation — the actual surface is
+lumpy due to variations in rock density, mountains, and ocean trenches.
+This lumpy surface of equal gravitational potential is called the
+**geoid**.
+
+```{r}
+#| label: fig-earth-shape
+#| fig-cap: "The three models of Earth's shape: sphere (simple), ellipsoid (GRS80/WGS84), and geoid (physical reality)."
+
+# Visualise the three Earth models conceptually
+par(mfrow = c(1, 3), mar = c(3, 3, 3, 1), bg = "#F8F9FA")
+
+draw_circle <- function(a, b, col, title) {
+  theta <- seq(0, 2 * pi, length.out = 500)
+  x <- a * cos(theta)
+  y <- b * sin(theta)
+  plot(x, y, type = "l", lwd = 3, col = col,
+       xlim = c(-1.15, 1.15), ylim = c(-1.15, 1.15),
+       asp = 1, axes = FALSE, xlab = "", ylab = "",
+       main = title, col.main = "#2C3E50", font.main = 2, cex.main = 1.1)
+  box(col = "#CCC")
+}
+
+# Sphere
+draw_circle(1, 1, "#3498DB", "Sphere\n(simple model)")
+text(0, -1.1, "r = 6,371 km", cex = 0.85, col = "#555")
+
+# Oblate spheroid / ellipsoid
+draw_circle(1, 0.9967, "#E74C3C", "Ellipsoid\n(GRS80 / WGS84)")
+text(0, -1.1, "a = 6,378 km  b = 6,357 km", cex = 0.72, col = "#555")
+
+# Geoid – draw lumpy ellipse
+theta <- seq(0, 2 * pi, length.out = 500)
+lump <- 1 + 0.018 * sin(3 * theta) + 0.012 * cos(5 * theta) +
+              0.008 * sin(7 * theta)
+x <- lump * cos(theta)
+y <- 0.9967 * lump * sin(theta)
+plot(x, y, type = "l", lwd = 3, col = "#27AE60",
+     xlim = c(-1.15, 1.15), ylim = c(-1.15, 1.15),
+     asp = 1, axes = FALSE, xlab = "", ylab = "",
+     main = "Geoid\n(physical reality)", col.main = "#2C3E50",
+     font.main = 2, cex.main = 1.1)
+text(0, -1.1, "surface of equal gravity", cex = 0.85, col = "#555")
+box(col = "#CCC")
+```
+
+## 3.2 What Is a Datum?
+
+A **datum** is a mathematical model that approximates the Earth's shape
+and anchors it to the real world. It consists of two components:
+
+1.  **A reference ellipsoid** — a smooth mathematical surface (oblate
+    spheroid) defined by two parameters:
+    - **Semi-major axis** `a` — equatorial radius
+    - **Flattening** `f = (a − b) / a` where `b` is the polar radius
+
+![](images/Datum.png)
+
+2.  **An origin and orientation** — how the ellipsoid is positioned
+    relative to the Earth's centre of mass and the rotation axis.
+
+| Datum | Ellipsoid | Semi-major axis (a) | Flattening (1/f) | Used for |
+|---------------|---------------|---------------|---------------|---------------|
+| WGS84 | GRS80 | 6,378,137.0 m | 298.257223563 | GPS, Google/Bing Maps |
+| NAD83 | GRS80 | 6,378,137.0 m | 298.257222101 | North America |
+| NAD27 | Clarke 1866 | 6,378,206.4 m | 294.978698 | Legacy US maps |
+| OSGB36 | Airy 1830 | 6,377,563.4 m | 299.3249646 | Ordnance Survey (UK) |
+
+> **Key insight:** Two datums can use the same ellipsoid but differ in
+> how that ellipsoid is placed relative to the Earth. This is why
+> converting between NAD83 and WGS84 results in shifts of up to 2 m even
+> though both use GRS80.
+
+------------------------------------------------------------------------
+
+# 4. Latitude and Longitude
+
+## 4.1 Definitions
+
+**Latitude** — the angle between the equatorial plane and the line that
+is *normal* (perpendicular) to the ellipsoid surface at a given point.
+It ranges from −90° (South Pole) to +90° (North Pole).
+
+**Longitude** — the angle between the Prime Meridian (Greenwich, by
+international convention) and the meridian plane passing through the
+point. It ranges from −180° to +180° (or 0° to 360°).
+
+> **Geodetic vs Geocentric latitude:** On an ellipsoid, the *geodetic*
+> latitude (what GPS gives you) is the angle of the surface normal,
+> while the *geocentric* latitude is the angle from the Earth's centre.
+> They differ by up to \~0.19°. All modern mapping uses geodetic
+> latitude.
+
+```{r}
+#| label: fig-lat-lon
+#| fig-cap: "Latitude and longitude as angles measured from the equator and Prime Meridian."
+
+# Draw a sphere with lat/lon lines
+library(grid)
+
+# We'll build a schematic ggplot
+make_grid_lines <- function() {
+  lats <- seq(-60, 60, 30)
+  lons <- seq(-180, 180, 30)
+
+  # Flatten lat lines (ellipse-like in 2D projection)
+  lat_df <- do.call(rbind, lapply(lats, function(lat) {
+    theta <- seq(0, 2 * pi, length.out = 200)
+    r <- cos(lat * pi / 180)
+    data.frame(
+      x     = r * cos(theta),
+      y     = r * sin(theta) * 0.45 + lat / 90 * 0.9,
+      group = paste0("lat_", lat)
+    )
+  }))
+
+  # Meridians (ellipses tilted vertically)
+  lon_df <- do.call(rbind, lapply(lons, function(lon) {
+    phi <- seq(-pi / 2, pi / 2, length.out = 200)
+    data.frame(
+      x     = cos(lon * pi / 180) * cos(phi),
+      y     = sin(phi) * 0.9,
+      group = paste0("lon_", lon)
+    )
+  }))
+
+  list(lat = lat_df, lon = lon_df)
+}
+
+g <- make_grid_lines()
+
+ggplot() +
+  # Sphere outline
+  annotate("path",
+           x = cos(seq(0, 2*pi, l=300)),
+           y = 0.9 * sin(seq(0, 2*pi, l=300)),
+           colour = "#2980B9", size = 1.5) +
+  # Latitude lines
+  geom_path(data = g$lat, aes(x, y, group = group),
+            colour = "#AED6F1", linewidth = 0.4) +
+  # Equator highlighted
+  geom_path(data = subset(g$lat, group == "lat_0"),
+            aes(x, y, group = group),
+            colour = "#E74C3C", linewidth = 1.0) +
+  # Longitude lines
+  geom_path(data = g$lon, aes(x, y, group = group),
+            colour = "#AED6F1", linewidth = 0.4) +
+  # Prime meridian highlighted
+  geom_path(data = subset(g$lon, group == "lon_0"),
+            aes(x, y, group = group),
+            colour = "#27AE60", linewidth = 1.0) +
+  # Example point: Columbus, Ohio (39.96°N, 82.99°W)
+  annotate("point", x = -0.62, y = 0.52, colour = "#E67E22",
+           size = 5, shape = 18) +
+  annotate("text",  x = -0.55, y = 0.57,
+           label = "Columbus, OH\n39.96°N  82.99°W",
+           colour = "#E67E22", size = 3, hjust = 0) +
+  # Labels
+  annotate("text", x =  0.02, y = -0.02,
+           label = "Equator (0°)", colour = "#E74C3C",
+           size = 3.2, hjust = 0) +
+  annotate("text", x =  0.02, y =  0.88,
+           label = "Prime\nMeridian", colour = "#27AE60",
+           size = 3.2, hjust = 0) +
+  coord_equal() +
+  theme_void() +
+  labs(title = "Latitude & Longitude on a Globe",
+       subtitle = "Red = Equator (0° latitude) | Green = Prime Meridian (0° longitude)") +
+  theme(plot.title    = element_text(size = 14, face = "bold",
+                                     colour = "#1A5276", hjust = 0.5),
+        plot.subtitle = element_text(size = 9, colour = "#666",
+                                     hjust = 0.5))
+```
+
+------------------------------------------------------------------------
+
+# 5. The WGS84 Coordinate System
+
+## 5.1 What Is WGS84?
+
+**WGS84** stands for *World Geodetic System 1984*. Think of it as the
+world's agreed-upon address system for the entire planet. Just like
+every country agreeing to drive on a particular side of the road makes
+international travel predictable, WGS84 is the single coordinate system
+that the whole world agreed to use for modern mapping and navigation.
+
+It was established in 1984 and is maintained by the United States. The
+"84" just refers to the year the current version was finalised.
+
+## 5.2 Where You Already Use WGS84 Every Day
+
+You interact with WGS84 constantly without knowing it:
+
+- Your **phone's GPS** reports your location in WGS84 coordinates
+- **Google Maps** and **Bing Maps** accept location pins in WGS84
+- **OpenStreetMap** stores all its data in WGS84
+- Every **GeoJSON** file on the web uses WGS84 by default
+- The `leaflet` package in R expects WGS84 coordinates as input
+
+> **One small wrinkle:** Google, Bing, and OpenStreetMap *display* their
+> map tiles using a slightly different system called **Web Mercator
+> (EPSG:3857)**, which flattens the globe into a rectangle for your
+> screen. But when you type in a lat/lon or drop a pin, you are always
+> giving it WGS84 numbers. The conversion to Web Mercator happens
+> silently behind the scenes.
+
+## 5.3 WGS84 in Plain Terms
+
+WGS84 does three things:
+
+**1. Defines the shape of the Earth** — it uses a slightly squashed
+sphere (an ellipsoid) as its model of the Earth. The equator is about 21
+km wider than the distance from the centre to each pole. This is a much
+better fit than a perfect sphere.
+
+**2. Fixes a centre point** — the origin of the system sits at the
+Earth's centre of mass, so every coordinate is measured outward from the
+planet's core.
+
+**3. Defines zero** — latitude zero is the equator, and longitude zero
+is the Prime Meridian running through Greenwich, England. Every other
+location on Earth is described by how far it is from those two lines.
+
+## 5.4 The EPSG Code: 4326
+
+**EPSG** stands for the **European Petroleum Survey Group**, a former
+scientific organization that created a standardized, global registry of
+coordinate systems, map projections, and geodetic datums.
+
+Every coordinate system has a shorthand number called an **EPSG code**.
+WGS84 geographic coordinates are **EPSG:4326** — you will see this
+number constantly in R, QGIS, PostGIS, and any other GIS tool. It simply
+means *"latitude and longitude on the WGS84 globe."*
+
+```{r}
+#| label: wgs84-epsg
+#| code-fold: false
+
+library(sf)
+
+# Look up WGS84 by its EPSG code
+wgs84 <- st_crs(4326)
+
+# The human-readable name
+cat("CRS name:", wgs84$Name, "\n")
+
+# The authority and code
+cat("EPSG code:", wgs84$epsg, "\n")
+
+# Units of measurement
+cat("Units: degrees (latitude and longitude)\n")
+
+# Print the full Well-Known Text definition
+cat("\nFull WKT definition:\n")
+cat(wgs84$wkt)
+```
+
+------------------------------------------------------------------------
+
+# 6. Degrees, Minutes, Seconds → Decimal Degrees
+
+## 6.1 The DMS Format
+
+Historically, geographic coordinates were expressed in **Degrees °
+Minutes ′ Seconds ″** (DMS):
+
+```         
+40° 26′ 46.302″ N,  79° 58′ 21.516″ W   (Pittsburgh, PA)
+```
+
+## 6.2 Conversion Formula
+
+$$\text{DD} = \text{Degrees} + \frac{\text{Minutes}}{60} + \frac{\text{Seconds}}{3600}$$
+
+![](images/Convert1.png)
+
+[CIA World Fact Book](https://worldfactbookarchive.org)
+
+![](images/Decimal2.png)
+
+Apply the **sign convention**:
+
+| Hemisphere | Sign  |
+|------------|-------|
+| North (N)  | **+** |
+| South (S)  | **−** |
+| East (E)   | **+** |
+| West (W)   | **−** |
+
+![](images/Decimal_AUS1.png)
+
+![](images/Decimal_AUS2-01.png)
+
+## 6.3 R Implementation
+
+```{r}
+#| label: dms-to-dd
+#| code-fold: false
+
+#' Convert Degrees, Minutes, Seconds to Decimal Degrees
+#'
+#' @param degrees  Integer degrees (always positive)
+#' @param minutes  Integer minutes  (0–59)
+#' @param seconds  Numeric seconds  (0–59.999…)
+#' @param hemi     Hemisphere: "N", "S", "E", or "W"
+#'
+#' @return Signed decimal degrees (double)
+dms_to_dd <- function(degrees, minutes, seconds, hemi) {
+  dd <- degrees + minutes / 60 + seconds / 3600
+  if (toupper(hemi) %in% c("S", "W")) dd <- -dd
+  dd
+}
+
+# ── Examples ──────────────────────────────────────────────────────────────────
+
+# Pittsburgh, PA
+lat_pit <- dms_to_dd(40, 26, 46.302, "N")
+lon_pit <- dms_to_dd(79, 58, 21.516, "W")
+cat(sprintf("Pittsburgh   →  %.6f°,  %.6f°\n", lat_pit, lon_pit))
+
+# Sydney, Australia
+lat_syd <- dms_to_dd(33, 51, 54.0, "S")
+lon_syd <- dms_to_dd(151, 12, 34.0, "E")
+cat(sprintf("Sydney       →  %.6f°,  %.6f°\n", lat_syd, lon_syd))
+
+# Big Ben, London
+lat_lon <- dms_to_dd(51, 30, 2.64, "N")
+lon_lon <- dms_to_dd(0,  7, 28.50, "W")
+cat(sprintf("Big Ben      →  %.6f°,  %.6f°\n", lat_lon, lon_lon))
+
+# Columbus, Ohio
+lat_col <- dms_to_dd(39, 57, 47.0, "N")
+lon_col <- dms_to_dd(82, 59, 55.0, "W")
+cat(sprintf("Columbus, OH →  %.6f°,  %.6f°\n", lat_col, lon_col))
+```
+
+## 6.4 Inverse: Decimal Degrees → DMS
+
+```{r}
+#| label: dd-to-dms
+#| code-fold: false
+
+#' Convert Decimal Degrees to DMS string
+#'
+#' @param dd  Signed decimal degrees
+#' @param axis "lat" or "lon"
+#' @return Character string in DMS notation
+dd_to_dms <- function(dd, axis = c("lat", "lon")) {
+  axis    <- match.arg(axis)
+  sign    <- ifelse(dd < 0, -1, 1)
+  dd      <- abs(dd)
+  degrees <- floor(dd)
+  minutes <- floor((dd - degrees) * 60)
+  seconds <- ((dd - degrees) * 60 - minutes) * 60
+
+  if (axis == "lat") {
+    hemi <- ifelse(sign > 0, "N", "S")
+  } else {
+    hemi <- ifelse(sign > 0, "E", "W")
+  }
+  sprintf("%d° %d′ %.3f″ %s", degrees, minutes, seconds, hemi)
+}
+
+# Verify round-trip
+cat(dd_to_dms(lat_pit, "lat"), " ", dd_to_dms(lon_pit, "lon"), "\n")
+cat(dd_to_dms(lat_syd, "lat"), " ", dd_to_dms(lon_syd, "lon"), "\n")
+```
+
+------------------------------------------------------------------------
+
+# 7. Coordinate Reference Systems (CRS) with `sf`
+
+## 7.1 What Is a CRS?
+
+A **Coordinate Reference System** ties coordinates to actual locations
+on Earth. It bundles:
+
+- A **datum** (which ellipsoid + origin)
+- A **coordinate system** (geographic: degrees, or projected: metres)
+- Optionally a **map projection** (how to flatten the sphere onto a 2-D
+  plane)
+
+The `sf` package uses **EPSG codes** (from the EPSG Geodetic Parameter
+Dataset) as shorthand identifiers.
+
+| EPSG | Name | Type | Units | Common Use |
+|---------------|---------------|---------------|---------------|---------------|
+| 4326 | WGS 84 | Geographic | Degrees | GPS, GeoJSON, Google/Bing input |
+| 3857 | Web Mercator | Projected | Metres | Google/Bing/OSM tile display |
+| 4269 | NAD83 | Geographic | Degrees | US government datasets |
+| 32617 | UTM Zone 17N (WGS84) | Projected | Metres | Ohio, eastern US |
+| 102003 | USA Contiguous Albers Equal Area | Projected | Metres | US thematic maps |
+
+## 7.2 Working with CRS in `sf`
+
+```{r}
+#| label: crs-intro
+#| code-fold: false
+
+library(sf)
+library(rnaturalearth)
+
+# Load world countries
+world <- ne_countries(scale = "medium", returnclass = "sf")
+
+# Check CRS
+st_crs(world)$epsg
+st_crs(world)$input   # "WGS 84"
+
+# Transform to Web Mercator (used by Google/Bing for display)
+world_merc <- st_transform(world, 3857)
+cat("After transform:", st_crs(world_merc)$input, "\n")
+
+# Transform to an equal-area projection (good for area calculations)
+world_ea <- st_transform(world, "+proj=moll")   # Mollweide
+cat("Mollweide CRS:\n")
+print(st_crs(world_ea)$proj4string)
+```
+
+## 7.3 Comparing Projections — Why Projection Matters
+
+![](images/Mercator.png)
+
+```{r}
+#| label: fig-projections
+#| fig-cap: "The same world data rendered in four different projections. Shape, area, and distance are preserved differently in each."
+#| fig-height: 8
+
+library(ggplot2)
+library(patchwork)   # install if needed: install.packages("patchwork")
+
+theme_map <- function() {
+  theme_void() +
+  theme(plot.title    = element_text(face = "bold", size = 11,
+                                     colour = "#1A5276", hjust = 0.5),
+        plot.subtitle = element_text(size = 8, colour = "#666",
+                                     hjust = 0.5),
+        panel.background = element_rect(fill = "#EBF5FB", colour = NA),
+        plot.background  = element_rect(fill = "white",   colour = NA))
+}
+
+land_fill  <- "#BDC3C7"
+land_col   <- "#95A5A6"
+ocean_fill <- "#D6EAF8"
+
+p1 <- ggplot(world) +
+  geom_sf(fill = land_fill, colour = land_col, linewidth = 0.1) +
+  coord_sf(crs = 4326) +
+  labs(title = "WGS84 / EPSG:4326",
+       subtitle = "Equirectangular — preserves nothing") +
+  theme_map()
+
+p2 <- ggplot(world_merc) +
+  geom_sf(fill = land_fill, colour = land_col, linewidth = 0.1) +
+  coord_sf(crs = 3857, xlim = c(-2e7, 2e7), ylim = c(-2e7, 2e7)) +
+  labs(title = "Web Mercator / EPSG:3857",
+       subtitle = "Conformal — preserves shape locally") +
+  theme_map()
+
+p3 <- ggplot(world) +
+  geom_sf(fill = land_fill, colour = land_col, linewidth = 0.1) +
+  coord_sf(crs = "+proj=moll") +
+  labs(title = "Mollweide",
+       subtitle = "Equal-area — preserves area") +
+  theme_map()
+
+p4 <- ggplot(world) +
+  geom_sf(fill = land_fill, colour = land_col, linewidth = 0.1) +
+  coord_sf(crs = "+proj=robin") +
+  labs(title = "Robinson",
+       subtitle = "Compromise — minimises overall distortion") +
+  theme_map()
+
+(p1 | p2) / (p3 | p4) +
+  plot_annotation(
+    title   = "The Same World in Four Projections",
+    caption = "All data: Natural Earth via rnaturalearth",
+    theme   = theme(plot.title = element_text(face = "bold", size = 14,
+                                               hjust = 0.5, colour = "#1A5276"))
+  )
+```
+
+------------------------------------------------------------------------
+
+# 8. UTM Zones — Dividing the World Into Flat Grids
+
+## 8.1 The Problem UTM Was Invented to Solve
+
+Imagine you are a military engineer in the 1940s. You need to measure
+distances, plan routes, and call in coordinates — all with nothing more
+than paper maps and a ruler. Latitude and longitude are inconvenient for
+this: a degree of longitude near the North Pole is only a fraction of
+the distance it covers at the equator, so you cannot simply measure
+centimetres on a map and multiply by a fixed scale.
+
+The solution, developed jointly by the **United States Army** and **NATO
+allies** starting in **1947** and finalised by the early 1950s, was the
+**Universal Transverse Mercator (UTM)** system. The idea was simple: cut
+the world into 60 narrow vertical slices, and flatten each slice onto a
+flat grid measured in **metres**. Inside any one slice, your ruler works
+perfectly — every centimetre represents the same real-world distance,
+regardless of how far north or south you are.
+
+> **Plain English:** UTM answers the question *"How do I get a flat map
+> with a ruler that actually works?"* by dividing the Earth into 60
+> vertical strips and flattening each one separately.
+
+## 8.2 How the Transverse Mercator Projection Works
+
+The ordinary **Mercator projection** — the rectangular world map you
+grew up with — wraps a cylinder around the Earth touching at the
+equator. That keeps shapes accurate near the equator, but bloats
+Greenland to the size of Africa.
+
+The **Transverse Mercator** rotates that cylinder 90° so it touches the
+Earth along a **north–south line** (a meridian) instead. The result:
+shapes are very accurate in a narrow band on either side of that central
+line, and distortion grows as you move further away east or west.
+
+UTM applies this idea **60 times**. Each of the 60 zones has its own
+central meridian, and the cylinder is always touching there. Within ±3°
+of that central meridian (i.e., inside a 6°-wide zone), distortion stays
+under **0.04%** — good enough for virtually any practical purpose.
+
+```{r}
+#| label: fig-utm-projection-concept
+#| fig-cap: "Conceptual illustration of the Transverse Mercator cylinder touching a central meridian. Each UTM zone uses a separate cylinder rotated to its own meridian."
+#| echo: false
+
+library(ggplot2)
+
+# Draw a schematic top-down view of the Earth with a UTM cylinder tangent line
+theta <- seq(0, 2 * pi, length.out = 400)
+
+# Earth circle
+earth_x <- cos(theta)
+earth_y <- sin(theta)
+
+# Central meridian for zone 16 (longitude -87°, near Chicago) shown as a line
+# through the Earth
+cm_lon <- -87  # degrees
+cm_rad <- cm_lon * pi / 180
+
+# Tangent line (central meridian projected outward — two points on the circle)
+tan_x <- c(cos(cm_rad + pi/2) * 0.5, cos(cm_rad - pi/2) * 0.5)
+tan_y <- c(sin(cm_rad + pi/2) * 0.5, sin(cm_rad - pi/2) * 0.5)
+
+# Zone band: ±3° from central meridian
+zone_lo <- (cm_lon - 3) * pi / 180
+zone_hi <- (cm_lon + 3) * pi / 180
+
+zone_arc_x <- c(cos(seq(zone_lo, zone_hi, length.out = 100)))
+zone_arc_y <- c(sin(seq(zone_lo, zone_hi, length.out = 100)))
+
+ggplot() +
+  # Ocean fill
+  annotate("polygon",
+           x = cos(theta), y = sin(theta),
+           fill = "#D6EAF8", colour = "#2980B9", linewidth = 1.2) +
+  # Land-like patches (simplified continents for illustration)
+  annotate("text", x = 0, y = 0.1,
+           label = "EARTH\n(top-down view)",
+           size = 4, colour = "#1A5276", fontface = "bold") +
+  # Zone band highlight on the globe edge
+  annotate("path",
+           x = cos(seq(zone_lo, zone_hi, length.out = 100)),
+           y = sin(seq(zone_lo, zone_hi, length.out = 100)),
+           colour = "#E74C3C", linewidth = 4, alpha = 0.6) +
+  # Central meridian through the Earth
+  annotate("segment",
+           x = cos(cm_rad + pi), xend = cos(cm_rad),
+           y = sin(cm_rad + pi), yend = sin(cm_rad),
+           colour = "#E74C3C", linewidth = 1.2, linetype = "dashed") +
+  # Cylinder tangent line (outside the Earth)
+  annotate("segment",
+           x = cos(cm_rad) * 1.0, xend = cos(cm_rad) * 1.55,
+           y = sin(cm_rad) * 1.0, yend = sin(cm_rad) * 1.55,
+           colour = "#E67E22", linewidth = 0.8, linetype = "dotted") +
+  annotate("segment",
+           x = cos(cm_rad + pi) * 1.0, xend = cos(cm_rad + pi) * 1.55,
+           y = sin(cm_rad + pi) * 1.0, yend = sin(cm_rad + pi) * 1.55,
+           colour = "#E67E22", linewidth = 0.8, linetype = "dotted") +
+  annotate("segment",
+           x = cos(cm_rad) * 1.55, xend = cos(cm_rad + pi) * 1.55,
+           y = sin(cm_rad) * 1.55, yend = sin(cm_rad + pi) * 1.55,
+           colour = "#E67E22", linewidth = 2, lineend = "round") +
+  # Labels
+  annotate("label",
+           x = cos(cm_rad) * 1.3,
+           y = sin(cm_rad) * 1.3 + 0.2,
+           label = "Cylinder\n(flattened map)",
+           fill = "#FDEBD0", colour = "#E67E22", size = 3) +
+  annotate("label",
+           x = cos(cm_rad + 0.15) * 1.18,
+           y = sin(cm_rad + 0.15) * 1.18,
+           label = "Zone 16\n6° wide",
+           fill = "#FADBD8", colour = "#E74C3C", size = 3) +
+  annotate("label",
+           x = cos(cm_rad) * 0.55,
+           y = sin(cm_rad) * 0.55 - 0.18,
+           label = "Central\nMeridian\n87°W",
+           fill = "#EBF5FB", colour = "#2980B9", size = 2.8) +
+  coord_equal() +
+  theme_void() +
+  labs(
+    title    = "Transverse Mercator — The Cylinder Touches a Meridian",
+    subtitle = "Each UTM zone wraps its own cylinder around a different central meridian"
+  ) +
+  theme(
+    plot.title    = element_text(face = "bold", size = 13,
+                                  colour = "#1A5276", hjust = 0.5),
+    plot.subtitle = element_text(size = 9, colour = "#666", hjust = 0.5)
+  )
+```
+
+## 8.3 The 60 UTM Zones
+
+The globe is divided into **60 zones**, numbered **1 through 60** from
+west to east, each spanning exactly **6° of longitude**.
+
+- Zone 1 starts at **180°W** (the International Date Line) and runs to
+  174°W.
+- Zone 60 ends back at **180°E/W**.
+- Each zone has a **central meridian** exactly in the middle of the
+  zone.
+- Zones cover latitudes **80°S to 84°N**. (The polar regions use a
+  different system called UPS — Universal Polar Stereographic.)
+
+The longitude lines are the key: longitude is what UTM uses to slice up
+the Earth.
+
+```{r}
+#| label: fig-utm-zones-world
+#| fig-cap: "All 60 UTM zones shown on a world map. Chicago, Illinois falls in Zone 16N."
+#| fig-height: 5
+
+library(ggplot2)
+library(rnaturalearth)
+library(sf)
+library(dplyr)
+
+world <- ne_countries(scale = "medium", returnclass = "sf")
+
+# Build UTM zone polygons
+utm_zones <- do.call(rbind, lapply(0:59, function(i) {
+  lon_min <- -180 + i * 6
+  lon_max <- lon_min + 6
+  zone_num <- i + 1
+  central_meridian <- lon_min + 3
+  data.frame(
+    zone = zone_num,
+    xmin = lon_min,
+    xmax = lon_max,
+    central = central_meridian,
+    stringsAsFactors = FALSE
+  )
+}))
+
+# Chicago location
+chicago_lon <- -87.6298
+chicago_lat <-  41.8781
+chicago_zone <- floor((chicago_lon + 180) / 6) + 1  # = 16
+
+ggplot() +
+  # UTM zone rectangles (alternating fill for readability)
+  geom_rect(data = utm_zones,
+            aes(xmin = xmin, xmax = xmax,
+                ymin = -80, ymax = 84,
+                fill = (zone %% 2 == 0)),
+            alpha = 0.25, colour = "#95A5A6", linewidth = 0.2) +
+  # World countries
+  geom_sf(data = world, fill = "#BDC3C7", colour = "white",
+          linewidth = 0.15, alpha = 0.8) +
+  # Highlight Zone 16 (Chicago's zone)
+  geom_rect(data = utm_zones[utm_zones$zone == chicago_zone, ],
+            aes(xmin = xmin, xmax = xmax),
+            ymin = -80, ymax = 84,
+            fill = "#E74C3C", alpha = 0.35,
+            colour = "#C0392B", linewidth = 0.8) +
+  # Zone numbers (every 6th for readability)
+  geom_text(data = utm_zones[utm_zones$zone %% 6 == 1, ],
+            aes(x = central, y = -73, label = zone),
+            size = 2.2, colour = "#2C3E50", fontface = "bold") +
+  # Chicago point
+  annotate("point", x = chicago_lon, y = chicago_lat,
+           colour = "#E74C3C", size = 4, shape = 18) +
+  annotate("label", x = chicago_lon + 12, y = chicago_lat + 4,
+           label = "Chicago\nZone 16N",
+           fill = "#FADBD8", colour = "#C0392B",
+           size = 3, fontface = "bold") +
+  annotate("segment",
+           x = chicago_lon + 5, xend = chicago_lon + 1,
+           y = chicago_lat + 5.5, yend = chicago_lat + 0.5,
+           colour = "#C0392B", linewidth = 0.7,
+           arrow = arrow(length = unit(0.2, "cm"), type = "closed")) +
+  scale_fill_manual(values = c("FALSE" = "#AED6F1", "TRUE" = "#D5E8D4"),
+                    guide = "none") +
+  coord_sf(crs = 4326, xlim = c(-180, 180), ylim = c(-80, 84)) +
+  labs(
+    title    = "The 60 UTM Zones of the World",
+    subtitle = "Each zone is 6° of longitude wide  |  Red = Zone 16N (Chicago's zone)",
+    caption  = "Zone numbers shown every 6th zone for clarity"
+  ) +
+  theme_void(base_size = 11) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 14,
+                                     colour = "#1A5276", hjust = 0.5),
+    plot.subtitle    = element_text(size = 9, colour = "#666",
+                                     hjust = 0.5, margin = margin(b = 6)),
+    plot.caption     = element_text(size = 7, colour = "#AAA", hjust = 1),
+    panel.background = element_rect(fill = "#D6EAF8", colour = NA),
+    plot.background  = element_rect(fill = "white", colour = NA),
+    plot.margin      = margin(10, 10, 10, 10)
+  )
+```
+
+## 8.4 How Longitude Defines the Zones
+
+The entire UTM system is built on **longitude**. Here is the logic step
+by step:
+
+1.  The globe spans **360°** of longitude, from −180° (west) to +180°
+    (east).
+2.  Divide 360° evenly into **60 strips**, each **6° wide**.
+3.  Number those strips 1 through 60 starting from the west.
+4.  Each strip is a UTM zone. The **central meridian** of each zone sits
+    at the exact middle of the strip.
+
+| Zone | Western Edge | Central Meridian | Eastern Edge |
+|------|--------------|------------------|--------------|
+| 1    | 180°W        | 177°W            | 174°W        |
+| 15   | 90°W         | 87°W             | 84°W         |
+| 16   | 90°W         | **87°W**         | 84°W         |
+| 30   | 6°W          | 3°W              | 0° (Prime)   |
+| 31   | 0°           | 3°E              | 6°E          |
+| 60   | 174°E        | 177°E            | 180°E        |
+
+> **Key insight:** Longitude is how the Earth is sliced. Latitude tells
+> you whether you are in the **Northern (N)** or **Southern (S)** half
+> of a zone, but it does **not** determine your zone number — only
+> longitude does that.
+
+Within each zone, a local coordinate system is set up:
+
+- The **Easting** (x-coordinate) is measured in metres eastward from a
+  *false origin* placed 500,000 m to the west of the central meridian.
+  This keeps all easting values positive.
+- The **Northing** (y-coordinate) is measured in metres northward from
+  the equator (for Northern Hemisphere zones) or from a false origin
+  10,000,000 m south of the equator (for Southern Hemisphere zones, to
+  keep values positive).
+
+## 8.5 The Formula: Finding Your UTM Zone
+
+Given a **longitude** in decimal degrees, the formula for the UTM zone
+number is:
+
+$$\text{UTM Zone} = \left\lfloor \frac{\text{Longitude} + 180}{6} \right\rfloor + 1$$
+
+Where $\lfloor \cdot \rfloor$ means *floor* — round down to the nearest
+whole number.
+
+### Worked Example: Chicago, Illinois
+
+Chicago, Illinois is located at approximately:
+
+> **Longitude: −87.63°W** (decimal degrees)
+
+Plug it in:
+
+$$\text{UTM Zone} = \left\lfloor \frac{-87.63 + 180}{6} \right\rfloor + 1$$
+
+$$= \left\lfloor \frac{92.37}{6} \right\rfloor + 1$$
+
+$$= \lfloor 15.395 \rfloor + 1$$
+
+$$= 15 + 1 = \mathbf{16}$$
+
+Chicago is in **UTM Zone 16N** (the "N" because Chicago is in the
+Northern Hemisphere). The EPSG code for this zone is **EPSG:32616**.
+
+```{r}
+#| label: utm-zone-formula
+#| code-fold: false
+
+# Chicago coordinates (decimal degrees)
+chicago_lon <- -87.6298  # longitude
+chicago_lat <-  41.8781  # latitude
+
+# --- UTM Zone Formula ---
+utm_zone <- floor((chicago_lon + 180) / 6) + 1
+
+# Is it Northern or Southern hemisphere?
+hemisphere <- ifelse(chicago_lat >= 0, "N", "S")
+
+# The EPSG code for WGS84 UTM zones:
+# Northern hemisphere: 32600 + zone number
+# Southern hemisphere: 32700 + zone number
+epsg_base <- ifelse(chicago_lat >= 0, 32600, 32700)
+epsg_code <- epsg_base + utm_zone
+
+cat("=== UTM Zone Calculator ===\n")
+cat(sprintf("Location:       Chicago, Illinois\n"))
+cat(sprintf("Longitude:      %.4f°\n", chicago_lon))
+cat(sprintf("Latitude:       %.4f°\n", chicago_lat))
+cat(sprintf("\nFormula:        floor((%-.4f + 180) / 6) + 1\n", chicago_lon))
+cat(sprintf("Step 1:         floor(%.4f / 6) + 1\n", chicago_lon + 180))
+cat(sprintf("Step 2:         floor(%.4f) + 1\n", (chicago_lon + 180) / 6))
+cat(sprintf("Step 3:         %d + 1\n",
+            as.integer(floor((chicago_lon + 180) / 6))))
+cat(sprintf("\nUTM Zone:       %d%s\n", utm_zone, hemisphere))
+cat(sprintf("EPSG Code:      %d\n", epsg_code))
+cat(sprintf("Central Meridian: %d°W\n", (utm_zone - 1) * 6 - 180 + 3))
+```
+
+### A Reusable Function for Any Location
+
+```{r}
+#| label: utm-zone-function
+#| code-fold: false
+
+#' Calculate UTM Zone number and EPSG code for any longitude/latitude
+#'
+#' @param lon  Longitude in decimal degrees (negative = West)
+#' @param lat  Latitude  in decimal degrees (negative = South)
+#' @return A list with zone number, hemisphere, EPSG code, and central meridian
+utm_zone_info <- function(lon, lat) {
+  zone      <- floor((lon + 180) / 6) + 1
+  hemi      <- ifelse(lat >= 0, "N", "S")
+  epsg_base <- ifelse(lat >= 0, 32600, 32700)
+  epsg      <- epsg_base + zone
+  cm        <- (zone - 1) * 6 - 180 + 3   # central meridian longitude
+
+  list(
+    zone             = zone,
+    hemisphere       = hemi,
+    full_name        = paste0("UTM Zone ", zone, hemi),
+    epsg             = epsg,
+    central_meridian = cm
+  )
+}
+
+# --- Test it on a few cities ---
+cities_test <- data.frame(
+  city = c("Chicago, IL", "New York, NY", "Los Angeles, CA",
+           "London, UK", "Sydney, Australia", "Tokyo, Japan"),
+  lon  = c(-87.63, -74.01, -118.24,  -0.13, 151.21, 139.69),
+  lat  = c( 41.88,  40.71,   34.05,  51.51, -33.87,  35.69)
+)
+
+results <- lapply(seq_len(nrow(cities_test)), function(i) {
+  info <- utm_zone_info(cities_test$lon[i], cities_test$lat[i])
+  data.frame(
+    City             = cities_test$city[i],
+    Longitude        = cities_test$lon[i],
+    `UTM Zone`       = info$full_name,
+    `EPSG Code`      = info$epsg,
+    `Central Meridian` = paste0(abs(info$central_meridian), "°",
+                                 ifelse(info$central_meridian < 0, "W", "E")),
+    check.names = FALSE
+  )
+})
+
+knitr::kable(do.call(rbind, results),
+             align = c("l", "r", "c", "c", "c"),
+             caption = "UTM Zone and EPSG code for selected world cities")
+```
+
+## 8.6 Visualising Chicago's Zone on a Map
+
+```{r}
+#| label: fig-chicago-utm-zone
+#| fig-cap: "Chicago in UTM Zone 16N. The red band shows Zone 16 (84°W–90°W). The dashed line marks the central meridian at 87°W."
+#| fig-height: 6
+
+library(rnaturalearth)
+library(ggplot2)
+library(sf)
+library(dplyr)
+
+# Load US states
+us_states <- ne_states(country = "United States of America",
+                       returnclass = "sf") |>
+  filter(!name %in% c("Alaska", "Hawaii",
+                       "Puerto Rico", "United States Virgin Islands"))
+
+# Chicago as sf point
+chicago_sf <- st_sfc(st_point(c(-87.6298, 41.8781)), crs = 4326)
+
+# Zone 16 bounding box: 90°W to 84°W
+zone16_box <- st_as_sfc(
+  st_bbox(c(xmin = -90, xmax = -84, ymin = 24, ymax = 50),
+          crs = 4326)
+)
+
+# Nearby zones for context
+zone15_box <- st_as_sfc(
+  st_bbox(c(xmin = -96, xmax = -90, ymin = 24, ymax = 50), crs = 4326))
+zone17_box <- st_as_sfc(
+  st_bbox(c(xmin = -84, xmax = -78, ymin = 24, ymax = 50), crs = 4326))
+zone18_box <- st_as_sfc(
+  st_bbox(c(xmin = -78, xmax = -72, ymin = 24, ymax = 50), crs = 4326))
+
+ggplot() +
+  # Neighbouring zones
+  geom_sf(data = zone15_box, fill = "#AED6F1", alpha = 0.3,
+          colour = "#85C1E9", linewidth = 0.6) +
+  geom_sf(data = zone17_box, fill = "#A9DFBF", alpha = 0.3,
+          colour = "#82E0AA", linewidth = 0.6) +
+  geom_sf(data = zone18_box, fill = "#AED6F1", alpha = 0.3,
+          colour = "#85C1E9", linewidth = 0.6) +
+  # Zone 16 highlight
+  geom_sf(data = zone16_box, fill = "#E74C3C", alpha = 0.18,
+          colour = "#C0392B", linewidth = 1.2) +
+  # US state borders
+  geom_sf(data = us_states, fill = NA, colour = "#7F8C8D",
+          linewidth = 0.35) +
+  # Zone boundary lines
+  geom_vline(xintercept = c(-96, -90, -84, -78, -72),
+             colour = "#5D6D7E", linewidth = 0.5, linetype = "dashed",
+             alpha = 0.7) +
+  # Central meridian of Zone 16
+  geom_vline(xintercept = -87,
+             colour = "#E74C3C", linewidth = 1.2, linetype = "solid",
+             alpha = 0.8) +
+  # Chicago point
+  geom_sf(data = chicago_sf, colour = "#C0392B", size = 5, shape = 18) +
+  annotate("label",
+           x = -87.6298, y = 43.5,
+           label = "Chicago\n41.88°N, 87.63°W",
+           fill = "white", colour = "#C0392B",
+           size = 3.2, fontface = "bold") +
+  # Zone labels
+  annotate("label", x = -93, y = 26.5, label = "Zone 15",
+           fill = "#D6EAF8", colour = "#2980B9", size = 3) +
+  annotate("label", x = -87, y = 26.5, label = "Zone 16N\n(Chicago)",
+           fill = "#FADBD8", colour = "#C0392B", size = 3, fontface = "bold") +
+  annotate("label", x = -81, y = 26.5, label = "Zone 17",
+           fill = "#D5F5E3", colour = "#1E8449", size = 3) +
+  annotate("label", x = -75, y = 26.5, label = "Zone 18",
+           fill = "#D6EAF8", colour = "#2980B9", size = 3) +
+  # Central meridian label
+  annotate("text", x = -86.7, y = 48.5,
+           label = "Central Meridian\n87°W",
+           colour = "#C0392B", size = 3, hjust = 0, fontface = "italic") +
+  coord_sf(crs = 4326, xlim = c(-98, -68), ylim = c(25, 50)) +
+  labs(
+    title    = "Chicago in UTM Zone 16N",
+    subtitle = "Zone 16 spans 90°W → 84°W  |  Central meridian at 87°W  |  EPSG:32616",
+    caption  = "Source: Natural Earth"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 14,
+                                     colour = "#1A5276", hjust = 0.5),
+    plot.subtitle    = element_text(size = 9, colour = "#666",
+                                     hjust = 0.5, margin = margin(b = 6)),
+    plot.caption     = element_text(size = 7, colour = "#AAA", hjust = 1),
+    panel.background = element_rect(fill = "#EBF5FB", colour = NA),
+    plot.background  = element_rect(fill = "white", colour = NA),
+    plot.margin      = margin(10, 10, 10, 10)
+  )
+```
+
+## 8.7 Using UTM Zone 16N in R for Chicago
+
+Now that we know Chicago is in UTM Zone 16N (EPSG:32616), we can use it
+to do accurate metre-based calculations — distances, areas, and buffers
+— that would be meaningless in degrees.
+
+```{r}
+#| label: chicago-utm-transform
+#| code-fold: false
+
+library(sf)
+
+# Chicago in WGS84
+chicago_wgs84 <- st_sfc(st_point(c(-87.6298, 41.8781)), crs = 4326)
+
+# Transform to UTM Zone 16N (EPSG:32616)
+chicago_utm <- st_transform(chicago_wgs84, 32616)
+coords_utm  <- st_coordinates(chicago_utm)
+
+cat("=== Chicago in Two Coordinate Systems ===\n\n")
+cat("WGS84 (EPSG:4326):\n")
+cat(sprintf("  Longitude:  -87.6298°\n"))
+cat(sprintf("  Latitude:    41.8781°\n\n"))
+
+cat("UTM Zone 16N (EPSG:32616):\n")
+cat(sprintf("  Easting:   %s m  (distance east of false origin)\n",
+            format(round(coords_utm[1]), big.mark = ",")))
+cat(sprintf("  Northing:  %s m  (distance north of equator)\n",
+            format(round(coords_utm[2]), big.mark = ",")))
+
+# --- Practical example: distance from Chicago to Milwaukee ---
+milwaukee_wgs84 <- st_sfc(st_point(c(-87.9065, 43.0389)), crs = 4326)
+milwaukee_utm   <- st_transform(milwaukee_wgs84, 32616)
+
+# Both cities are in Zone 16N, so this is perfectly accurate
+dist_m <- as.numeric(st_distance(chicago_utm, milwaukee_utm))
+cat(sprintf("\nChicago → Milwaukee (UTM 16N): %.1f km\n", dist_m / 1000))
+
+# --- 10 km buffer around Chicago ---
+chicago_buffer <- st_buffer(chicago_utm, dist = 10000) |>  # 10,000 metres
+  st_transform(4326)
+
+cat("\nA 10 km buffer around Chicago has been computed in UTM metres\n")
+cat("and transformed back to WGS84 for display.\n")
+```
+
+## 8.8 UTM Zone Quick Reference
+
+| Concept | Details |
+|------------------------------------|------------------------------------|
+| **Created** | 1947–1950s by the US Army and NATO |
+| **Projection used** | Transverse Mercator |
+| **Number of zones** | 60 |
+| **Width per zone** | 6° of longitude |
+| **Zone numbering** | 1 (starts at 180°W) → 60 (ends at 180°E), west to east |
+| **Coverage** | 80°S to 84°N latitude |
+| **Units** | Metres |
+| **Accuracy** | Better than 0.04% within each zone |
+| **Zone formula** | `floor((longitude + 180) / 6) + 1` |
+| **Chicago, IL** | Zone 16N · EPSG:32616 · Central meridian 87°W |
+| **EPSG pattern** | Northern zones: 32600 + zone# · Southern zones: 32700 + zone# |
+
+> **When to use UTM:** Any time you need to measure distances, compute
+> areas, or create buffers in **metres** for a local or regional area.
+> For national or global analysis, prefer an equal-area projection like
+> Albers (EPSG:5070 for the US) or work with `sf`'s built-in geodesic
+> distance on WGS84.
+
+------------------------------------------------------------------------
+
+# 9. Beautiful Static Maps with `ggplot2 + geom_sf`
+
+## 9.1 How `rnaturalearth`, `geom_sf`, and `coord_sf` Fit Together
+
+Before building the maps in this section, it helps to untangle three
+pieces that often get confused: `rnaturalearth`, `geom_sf`, and
+`coord_sf`. They look related because they always show up together in
+mapping code, but they are actually three independent components doing
+three different jobs — none of them is "nested inside" another.
+
+### The Three Pieces
+
+**`rnaturalearth`** has nothing to do with `ggplot2`. It is purely a
+data-fetching package. Its function `ne_countries()` reaches out (or
+pulls from a bundled cache) and returns an **`sf` object** — a data
+frame where one column (usually called `geometry`) holds the actual
+polygon shapes, and the rest of the columns are ordinary attributes like
+`gdp_md`, `name`, or `pop_est`. At this point `ggplot2` has not entered
+the picture at all.
+
+```{r}
+#| label: rnaturalearth-standalone
+#| eval: false
+
+north_am <- ne_countries(continent = "North America", returnclass = "sf")
+class(north_am)            # "sf" "data.frame"
+plot(north_am["gdp_md"])   # works without ggplot2 — sf has its own plot method
+```
+
+Display the sf data.frame columns
+
+```{r}
+#| eval: false
+north_am <- ne_countries(continent = "North America", returnclass = "sf")
+north_am_display <- north_am %>%
+  select(name, name_long, iso_a3, pop_est, gdp_md, economy, income_grp)
+
+class(north_am_display)   # still "sf" "data.frame" — geometry persists
+names(north_am_display)   # includes "geometry" even though you didn't ask for it
+north_am_display
+
+```
+
+Viewing it cleanly without the geometry blob cluttering the console
+
+```{r}
+#| eval: false
+# Drop geometry just for inspection (returns a plain data frame)
+north_am <- ne_countries(continent = "North America", returnclass = "sf")
+north_am %>% st_drop_geometry() %>% select(name, pop_est, gdp_md) %>% head()
+
+# Or use View() as you're already doing — RStudio's viewer
+# truncates the geometry column nicely
+View(north_am_display)
+
+```
+
+**`geom_sf`** is one *layer* in the ggplot grammar — the same family as
+`geom_point` or `geom_bar`. Its only job is to look at the geometry
+column in whatever data you hand it, and draw it (as polygons, lines, or
+points, depending on what the geometry actually is). Mapping
+`aes(fill = gdp_md)` works exactly like it would with any other geom.
+
+```{r}
+#| label: geom-sf-standalone
+#| eval: false
+
+ggplot(north_am) +
+  geom_sf(aes(fill = gdp_md))
+```
+
+This alone already renders a complete map. **`coord_sf` is not required
+to use `geom_sf`.**
+
+**`coord_sf`** is a separate, optional layer — a *coordinate system*
+layer, the same family as `coord_cartesian` or `coord_polar`. You add it
+only when you want to override how the geographic coordinates get
+projected onto the 2D plot. It does three independent jobs: reproject
+everything to a different CRS for display (via `crs =`), crop the
+visible plotting window (`xlim =` / `ylim =`, in the *projected*
+coordinates once `crs` is set), and automatically reconcile the CRS
+across multiple `geom_sf` layers if more than one is present.
+
+### How They Connect in a Single Plot Call
+
+```{r}
+#| label: fig-utm-three-pieces
+#| fig-cap: "rnaturalearth fetches the data once, then geom_sf and coord_sf are added as two independent, parallel layers in the same ggplot call."
+#| echo: false
+
+library(ggplot2)
+
+ggplot() +
+  annotate("rect", xmin = 0, xmax = 10, ymin = 8, ymax = 10,
+           fill = "#F0997B", colour = "#993C1D", linewidth = 0.4) +
+  annotate("text", x = 5, y = 9.3, label = "rnaturalearth::ne_countries()",
+           size = 3.6, fontface = "bold", colour = "#4A1B0C") +
+  annotate("text", x = 5, y = 8.6, label = "fetches map data",
+           size = 3, colour = "#4A1B0C") +
+  annotate("segment", x = 5, xend = 5, y = 8, yend = 6.6,
+           colour = "#666", linewidth = 0.6,
+           arrow = arrow(length = unit(0.2, "cm"), type = "closed")) +
+  annotate("text", x = 6.3, y = 7.3, label = "returns", size = 2.8,
+           colour = "#666") +
+  annotate("rect", xmin = 0, xmax = 10, ymin = 4.6, ymax = 6.6,
+           fill = "#D3D1C7", colour = "#444441", linewidth = 0.4) +
+  annotate("text", x = 5, y = 5.9, label = "sf object (north_am)",
+           size = 3.6, fontface = "bold", colour = "#2C2C2A") +
+  annotate("text", x = 5, y = 5.2, label = "data frame + geometry column",
+           size = 3, colour = "#2C2C2A") +
+  annotate("segment", x = 5, xend = 5, y = 4.6, yend = 3.8,
+           colour = "#666", linewidth = 0.6,
+           arrow = arrow(length = unit(0.2, "cm"), type = "closed")) +
+  annotate("rect", xmin = -0.3, xmax = 10.3, ymin = -2.6, ymax = 3.8,
+           fill = "#EEEDFE", colour = "#534AB7", linewidth = 0.4) +
+  annotate("text", x = 0.1, y = 3.4, label = "ggplot(north_am) + ...",
+           size = 3.4, fontface = "bold", colour = "#26215C", hjust = 0) +
+  annotate("rect", xmin = 0.3, xmax = 9.7, ymin = 1.6, ymax = 3.0,
+           fill = "#9FE1CB", colour = "#085041", linewidth = 0.4) +
+  annotate("text", x = 5, y = 2.55, label = "geom_sf(aes(fill = gdp_md))",
+           size = 3.4, fontface = "bold", colour = "#04342C") +
+  annotate("text", x = 5, y = 2.1, label = "draws the geometry as shapes",
+           size = 2.8, colour = "#04342C") +
+  annotate("text", x = 5, y = 1.3, label = "independent layer — added with +, not nested",
+           size = 2.6, colour = "#666", fontface = "italic") +
+  annotate("rect", xmin = 0.3, xmax = 9.7, ymin = -2.3, ymax = -0.7,
+           fill = "#FAC775", colour = "#854F0B", linewidth = 0.4) +
+  annotate("text", x = 5, y = -1.1, label = "coord_sf(crs, xlim, ylim)",
+           size = 3.4, fontface = "bold", colour = "#412402") +
+  annotate("text", x = 5, y = -1.55, label = "optional — overrides how coords project",
+           size = 2.8, colour = "#412402") +
+  annotate("text", x = 5, y = -1.95, label = "crops + reprojects the VIEW, not the data",
+           size = 2.8, colour = "#412402") +
+  coord_cartesian(xlim = c(-0.5, 10.5), ylim = c(-3, 10.2)) +
+  theme_void() +
+  theme(plot.margin = margin(10, 10, 10, 10))
+```
+
+The key insight: **nothing is nested inside anything else.** `ggplot()`
+simply collects independent layers joined with `+`. `geom_sf` and
+`coord_sf` both happen to understand spatial data, but they do not call
+each other or contain each other — they are two separate ingredients
+added to the same recipe.
+
+### Where to Look for More Functions
+
+Since this is "which functions live in which package" territory, here is
+where to find the rest:
+
+**For `rnaturalearth`** — it is a small, focused package. Run
+`?ne_countries` in R, or browse the reference index on its pkgdown site
+at `docs.ropensci.org/rnaturalearth`. Besides `ne_countries()`, the
+package includes `ne_states()` (used elsewhere in this tutorial for the
+Chicago UTM map), `ne_download()` (pulls higher-resolution data not
+bundled with the package), and a handful of functions for coastlines and
+populated places. The whole package is roughly a dozen functions — worth
+a two-minute skim.
+
+**For `geom_sf` and `coord_sf`** — these live inside `ggplot2` itself,
+not a separate spatial package. They are not in the basic `ggplot2`
+cheat sheet most people learn first, which is why they can feel hidden.
+The authoritative source is `?geom_sf` in R — this single help page
+documents *both* `geom_sf` and `coord_sf` together, because the
+`ggplot2` developers designed them as a matched pair. The "Simple
+Features" section of the `ggplot2` reference site
+(`ggplot2.tidyverse.org/reference`) groups every sf-aware function in
+one place.
+
+| Function | Role |
+|------------------------------------|------------------------------------|
+| `geom_sf()` | Draws the geometry column as shapes (the workhorse) |
+| `geom_sf_label()` / `geom_sf_text()` | Adds labels at feature centroids |
+| `coord_sf()` | Controls projection, cropping, and view |
+| `stat_sf_coordinates()` | Computes centroids internally for label placement (rarely called directly) |
+
+That is essentially the complete family — `ggplot2` does not have dozens
+of spatial functions hiding elsewhere.
+
+> **General habit worth building:** when you see `package::function()`,
+> that tells you exactly which documentation to check. `ne_countries()`
+> loaded via `library(rnaturalearth)` → check rnaturalearth's docs.
+> `geom_sf()` and `coord_sf()` after `library(ggplot2)` → check
+> ggplot2's docs. Running `??sf` (double question mark) in R also does a
+> fuzzy search across every installed package's documentation — a fast
+> way to find out you are looking in the wrong place.
+
+## 9.2 World Map — Country Population
+
+```{r}
+#| label: fig-world-pop
+#| fig-cap: "World countries coloured by estimated population (2023). Rendered with ggplot2 + geom_sf in the Robinson projection."
+
+world_data <- world |>
+  mutate(pop_m = pop_est / 1e6)
+
+ggplot(world_data) +
+  geom_sf(aes(fill = pop_m), colour = "white", linewidth = 0.1) +
+  coord_sf(crs = "+proj=robin") +
+  scale_fill_viridis_c(
+    name   = "Population\n(millions)",
+    trans  = "log10",
+    labels = scales::comma,
+    option = "plasma",
+    na.value = "#E8E8E8",
+    breaks = c(1, 10, 100, 1000)
+  ) +
+  labs(
+    title    = "World Population by Country",
+    subtitle = "Robinson projection  |  Log₁₀ scale",
+    caption  = "Source: Natural Earth"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title      = element_text(face = "bold", size = 16,
+                                   colour = "#1A5276", hjust = 0.5,
+                                   margin = margin(b = 4)),
+    plot.subtitle   = element_text(size = 10, colour = "#666",
+                                   hjust = 0.5, margin = margin(b = 8)),
+    plot.caption    = element_text(size = 8,  colour = "#AAA",
+                                   hjust = 1),
+    legend.position = "bottom",
+    legend.key.width  = unit(2.5, "cm"),
+    legend.key.height = unit(0.4, "cm"),
+    panel.background  = element_rect(fill = "#D6EAF8", colour = NA),
+    plot.background   = element_rect(fill = "white",   colour = NA),
+    plot.margin       = margin(12, 12, 12, 12)
+  )
+```
+
+## 9.3 North America — Albers Equal Area
+
+```{r}
+#| label: fig-north-america
+#| fig-cap: "North America in the Albers Equal Area Conic projection — the standard for US thematic maps."
+
+north_am <- ne_countries(continent = c("North America"), returnclass = "sf",
+                         scale = "medium")
+
+ggplot(north_am) +
+  geom_sf(aes(fill = gdp_md), colour = "white", linewidth = 0.3) +
+  coord_sf(
+    crs   = "+proj=aea +lat_1=29.5 +lat_2=45.5 +lat_0=37.5 +lon_0=-96",
+    xlim  = c(-4e6, 3.5e6),
+    ylim  = c(-2e6, 4.5e6)
+  ) +
+  scale_fill_distiller(
+    name   = "GDP (USD millions)",
+    palette = "YlOrRd",
+    direction = 1,
+    trans  = "log10",
+    labels = scales::comma,
+    na.value = "#E0E0E0"
+  ) +
+  labs(
+    title    = "North America — GDP by Country",
+    subtitle = "Albers Equal Area Conic projection",
+    caption  = "Source: Natural Earth"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title      = element_text(face = "bold", size = 15,
+                                   colour = "#1A5276", hjust = 0.5),
+    plot.subtitle   = element_text(size = 9, colour = "#666",
+                                   hjust = 0.5, margin = margin(b = 8)),
+    legend.position = "right",
+    panel.background = element_rect(fill = "#D6EAF8", colour = NA),
+    plot.background  = element_rect(fill = "white", colour = NA),
+    plot.margin      = margin(12, 12, 12, 12)
+  )
+```
+
+## 9.4 US States — UTM Zones
+
+```{r}
+#| label: fig-us-states
+#| fig-cap: "Continental US states coloured by their primary UTM zone, rendered in EPSG:5070 (Conus Albers)."
+
+us <- ne_states(country = "United States of America", returnclass = "sf") |>
+  filter(!name %in% c("Alaska", "Hawaii",
+                       "Puerto Rico", "United States Virgin Islands"))
+
+# Assign UTM zone by approximate centroid longitude
+us_coords <- st_centroid(st_transform(us, 4326)) |> st_coordinates()
+us$utm_zone <- floor((us_coords[, "X"] + 180) / 6) + 1
+
+ggplot(us) +
+  geom_sf(aes(fill = factor(utm_zone)), colour = "white", linewidth = 0.4) +
+  coord_sf(crs = 5070) +
+  scale_fill_brewer(name = "UTM Zone", palette = "Set3") +
+  labs(
+    title    = "Continental US — UTM Zones",
+    subtitle = "EPSG:5070 Conus Albers projection  |  Each zone spans 6° of longitude",
+    caption  = "Source: Natural Earth"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title      = element_text(face = "bold", size = 15,
+                                   colour = "#1A5276", hjust = 0.5),
+    plot.subtitle   = element_text(size = 9, colour = "#666",
+                                   hjust = 0.5, margin = margin(b = 8)),
+    legend.position = "right",
+    panel.background = element_rect(fill = "#D6EAF8", colour = NA),
+    plot.background  = element_rect(fill = "white", colour = NA),
+    plot.margin      = margin(12, 12, 12, 12)
+  )
+```
+
+## 9.5 Point Data — Plotting Cities
+
+```{r}
+#| label: fig-cities
+#| fig-cap: "Major world cities plotted over the Robinson projection. City coordinates are in WGS84 and transformed automatically by coord_sf."
+
+# Create an sf POINT object from a data frame
+cities <- data.frame(
+  city      = c("New York", "London", "Tokyo", "Sydney",
+                "Cairo", "São Paulo", "Mumbai", "Nairobi"),
+  lon       = c(-74.006, -0.1278, 139.6917, 151.2099,
+                31.2357, -46.6333, 72.8777, 36.8219),
+  lat       = c( 40.7128, 51.5074,  35.6895, -33.8688,
+                30.0444, -23.5505, 19.0760, -1.2921),
+  pop_m     = c(18.8, 9.0, 37.4, 5.3, 21.3, 22.4, 20.7, 4.7)
+) |>
+  st_as_sf(coords = c("lon", "lat"), crs = 4326)
+
+ggplot() +
+  geom_sf(data = world, fill = "#BDC3C7", colour = "white",
+          linewidth = 0.1) +
+  geom_sf(data = cities, aes(size = pop_m), colour = "#E74C3C",
+          alpha = 0.75, shape = 21, fill = "#E74C3C") +
+  geom_sf_text(
+    data  = cities,
+    aes(label = city),
+    size   = 2.8,
+    colour = "#1A5276",
+    fontface = "bold",
+    nudge_y  = 0.08
+  ) +
+  coord_sf(crs = "+proj=robin") +
+  scale_size_continuous(name = "Population\n(millions)", range = c(3, 12)) +
+  labs(
+    title    = "Major World Cities by Population",
+    subtitle = "Robinson projection  |  WGS84 input coordinates",
+    caption  = "Source: Wikipedia / Natural Earth"
+  ) +
+  theme_void(base_size = 12) +
+  theme(
+    plot.title       = element_text(face = "bold", size = 15,
+                                    colour = "#1A5276", hjust = 0.5),
+    plot.subtitle    = element_text(size = 9, colour = "#666",
+                                    hjust = 0.5, margin = margin(b = 8)),
+    legend.position  = "right",
+    panel.background = element_rect(fill = "#D6EAF8", colour = NA),
+    plot.background  = element_rect(fill = "white", colour = NA),
+    plot.margin      = margin(12, 12, 12, 12)
+  )
+```
+
+------------------------------------------------------------------------
+
+# 10. CRS Transformations in Depth
+
+## 10.1 Why You Cannot Measure Distance in Degrees
+
+WGS84 (EPSG:4326) stores coordinates as **angles** — degrees of latitude
+and longitude. The critical thing to understand is that **a degree is
+not a fixed physical distance**. It changes depending on where on Earth
+you are.
+
+Think about longitude lines. At the equator they are far apart — about
+111 km per degree. But as you move toward the poles, those lines
+converge and get closer and closer together, until they meet at a single
+point at each pole. So a degree of longitude near Alaska is only about a
+quarter of the distance it is near Miami.
+
+```         
+Equator (0°N):    1° of longitude  ≈  111.3 km
+Mid-latitudes (45°N):  1° of longitude  ≈   78.7 km
+Northern US (60°N):    1° of longitude  ≈   55.6 km
+Near Arctic (80°N):    1° of longitude  ≈   19.3 km
+```
+
+This means if you subtract two longitude values, the number `2.5°` could
+mean 278 km near the equator or just 48 km near the Arctic. The maths
+simply does not work — you need coordinates in a system where the unit
+is always the same size, i.e. **metres**. That is what a *projected* CRS
+gives you.
+
+![](images/Degrees.png)
+
+## 10.2 UTM Zones — and What Happens When Points Are in Different Zones
+
+**UTM (Universal Transverse Mercator)** solves the degree problem by
+dividing the Earth into **60 narrow zones**, each 6° of longitude wide.
+Inside each zone, the Earth is projected onto a flat grid measured in
+metres. Within a single zone, distances are accurate to better than
+0.04%.
+
+The catch is that **each zone has its own local grid**. The easting and
+northing numbers in Zone 17 and Zone 18 are not on the same grid —
+subtracting coordinates across zones gives nonsense results, for exactly
+the same reason that subtracting degrees does.
+
+### What to do when your points span multiple UTM zones
+
+There are three good options, and the right one depends on your
+situation.
+
+------------------------------------------------------------------------
+
+**Option 1 — Transform both points into one shared projected CRS**
+
+Pick a single projected CRS that covers the whole area of interest and
+transform everything into it. For the US, **Albers Equal Area
+(EPSG:5070)** is the standard choice. For Europe, **ETRS89-LAEA
+(EPSG:3035)** works well.
+
+```{r}
+#| label: cross-zone-option1
+#| code-fold: false
+
+library(sf)
+
+# New York sits in UTM Zone 18N, Columbus sits in UTM Zone 17N
+new_york <- st_sfc(st_point(c(-74.0060, 40.7128)), crs = 4326)
+columbus <- st_sfc(st_point(c(-82.9988, 39.9612)), crs = 4326)
+
+# ── Wrong: measuring distance in degrees ─────────────────────────────────────
+dist_deg <- as.numeric(st_distance(new_york, columbus))
+cat(sprintf("In degrees:           %.4f °  ← not a real distance!\n", dist_deg))
+
+# ── Option 1: US Albers Equal Area — covers the whole country ────────────────
+ny_albers <- st_transform(new_york, 5070)
+co_albers <- st_transform(columbus, 5070)
+dist_albers <- as.numeric(st_distance(ny_albers, co_albers)) / 1000
+cat(sprintf("Albers Equal Area:    %.1f km\n", dist_albers))
+```
+
+------------------------------------------------------------------------
+
+**Option 2 — Use `sf`'s built-in geodesic distance on WGS84
+(recommended)**
+
+Since `sf` version 1.0, the package uses the **s2** spherical geometry
+library automatically when your data is in WGS84. This means
+`st_distance()` on EPSG:4326 data already computes the true
+curved-surface distance — it does *not* subtract degrees naively. This
+is the most accurate method for any distance, short or long, and it
+completely sidesteps the zone problem.
+
+```{r}
+#| label: cross-zone-option2
+#| code-fold: false
+
+# Confirm s2 geodesic is active
+cat("s2 geometry active:", sf_use_s2(), "\n\n")
+
+# Same two points, still in WGS84 — sf handles the curved Earth automatically
+dist_geodesic <- as.numeric(st_distance(new_york, columbus)) / 1000
+cat(sprintf("Geodesic (WGS84):     %.1f km  ← correct!\n", dist_geodesic))
+
+# Works just as well for intercontinental distances
+london <- st_sfc(st_point(c(-0.1278,  51.5074)), crs = 4326)
+sydney <- st_sfc(st_point(c(151.2099, -33.8688)), crs = 4326)
+dist_lon_syd <- as.numeric(st_distance(london, sydney)) / 1000
+cat(sprintf("London → Sydney:      %.1f km\n", dist_lon_syd))
+```
+
+------------------------------------------------------------------------
+
+**Option 3 — Pick a UTM zone roughly in the middle of your two points**
+
+If you specifically need a UTM output (for example because a downstream
+tool expects it), pick the UTM zone of whichever point is most central
+and project everything into it. Accuracy degrades gently as you move
+away from the zone centre — it only becomes a problem if your points are
+many zones apart.
+
+```{r}
+#| label: cross-zone-option3
+#| code-fold: false
+
+# London is in UTM Zone 30U, Warsaw is in Zone 34U — four zones apart
+london <- st_sfc(st_point(c(-0.1278,  51.5074)), crs = 4326)
+warsaw <- st_sfc(st_point(c( 21.0122, 52.2297)), crs = 4326)
+
+# Use Zone 32N — roughly central between them
+utm32n <- 32632
+dist_utm32 <- as.numeric(
+  st_distance(st_transform(london, utm32n),
+              st_transform(warsaw, utm32n))
+) / 1000
+
+# Compare against the geodesic ground truth
+dist_geo <- as.numeric(st_distance(london, warsaw)) / 1000
+
+cat(sprintf("UTM Zone 32N (cross-zone): %.1f km\n", dist_utm32))
+cat(sprintf("Geodesic ground truth:     %.1f km\n", dist_geo))
+cat(sprintf("Difference:                %.2f km  (%.3f%% error)\n",
+            abs(dist_utm32 - dist_geo),
+            abs(dist_utm32 - dist_geo) / dist_geo * 100))
+```
+
+------------------------------------------------------------------------
+
+### Decision guide — which option should I use?
+
+| Situation | Best approach |
+|--------------------------------|----------------------------------------|
+| Both points in the same UTM zone | Transform to that UTM zone, use `st_distance()` |
+| Points span multiple zones, same country | Transform to a national equal-area CRS (e.g. EPSG:5070 for US) |
+| Points on different continents | Use geodesic `st_distance()` directly on WGS84 |
+| Need metre output but crossing zones | Pick a UTM zone midway between your points |
+| Default / not sure | Use geodesic `st_distance()` on WGS84 — always safe |
+
+> **Bottom line:** For anything beyond a single UTM zone, let `sf` do
+> geodesic maths directly on WGS84 with `st_distance()`. It is the most
+> accurate method and the simplest — no manual projection needed.
+
+## 10.3 Buffering in Projected CRS
+
+```{r}
+#| label: fig-buffer
+#| fig-cap: "A 50 km buffer around Columbus, Ohio, computed in UTM Zone 17N and then visualised in WGS84."
+
+library(rnaturalearth)
+library(ggplot2)
+
+ohio <- ne_states(country = "United States of America",
+                  returnclass = "sf") |>
+  filter(name == "Ohio")
+
+# Buffer in metres (UTM Zone 17N)
+columbus_buf <- st_transform(columbus, 32617) |>
+  st_buffer(50000) |>
+  st_transform(4326)
+
+ggplot() +
+  geom_sf(data = ohio,        fill = "#ECF0F1", colour = "#7F8C8D") +
+  geom_sf(data = columbus_buf, fill = alpha("#E74C3C", 0.25),
+          colour = "#E74C3C", linewidth = 1) +
+  geom_sf(data = columbus,     colour = "#C0392B", size = 4) +
+  annotate("text", x = -82.9, y = 40.25,
+           label = "50 km buffer\naround Columbus",
+           colour = "#C0392B", size = 3.5, fontface = "italic") +
+  coord_sf(crs = 4326) +
+  labs(title    = "Buffering in a Projected CRS",
+       subtitle = "Buffer computed in UTM Zone 17N (metres), displayed in WGS84") +
+  theme_void(base_size = 12) +
+  theme(plot.title    = element_text(face = "bold", size = 14,
+                                     colour = "#1A5276", hjust = 0.5),
+        plot.subtitle = element_text(size = 9, colour = "#666",
+                                     hjust = 0.5, margin = margin(b = 8)),
+        panel.background = element_rect(fill = "#D6EAF8", colour = NA),
+        plot.background  = element_rect(fill = "white",   colour = NA))
+```
+
+------------------------------------------------------------------------
+
+# 11. Interactive Maps with `leaflet`
+
+`leaflet` renders map tiles (Google/Bing/OSM) and overlays your spatial
+data. Coordinates **must be in WGS84 (EPSG:4326)** when passed to
+`leaflet`.
+
+## 11.1 Basic `leaflet` Map
+
+```{r}
+#| label: leaflet-basic
+#| fig-cap: "Basic leaflet map centred on Columbus, Ohio."
+
+library(leaflet)
+
+leaflet() |>
+  addTiles() |>                                # OpenStreetMap base layer
+  setView(lng = -82.9446100238197, lat = 40.065084948425074, zoom = 10) |>
+  addMarkers(
+    lng   = -82.9446100238197,
+    lat   =  40.065084948425074,
+    popup = "<b>Columbus, Ohio</b><br>40.065084948425074°N, -82.9446100238197°W"
+  )
+```
+
+## 11.2 Multiple Tile Providers
+
+```{r}
+#| label: leaflet-tiles
+#| fig-cap: "Leaflet with selectable base layers (OSM, CartoDB, Satellite)."
+
+leaflet() |>
+  addTiles(group = "OpenStreetMap") |>
+  addProviderTiles("Esri.WorldGrayCanvas",    group = "Light") |>
+  addProviderTiles("Esri.WorldImagery",   group = "Satellite") |>
+  addProviderTiles("Esri.WorldGrayCanvas",  group = "Esri Dark") |>
+  setView(lng = -82.9446100238197, lat = 40.065084948425074, zoom = 6) |> 
+  addLayersControl(
+    baseGroups   = c("OpenStreetMap", "Esri Light",
+                     "Satellite", "Esri Dark"),
+    options      = layersControlOptions(collapsed = FALSE)
+  )
+```
+
+## 11.3 Choropleth Map — US States
+
+```{r}
+#| label: leaflet-choropleth
+#| fig-cap: "Interactive choropleth of US states coloured by area. Uses leaflet's addPolygons with a custom colour palette."
+
+us_wgs84 <- ne_states(country = "United States of America",
+                      returnclass = "sf") |>
+  filter(!name %in% c("Alaska", "Hawaii", "Puerto Rico",
+                       "United States Virgin Islands")) |>
+  st_transform(4326) |>
+  mutate(area_km2 = as.numeric(st_area(st_transform(geometry, 5070))) / 1e6)
+
+pal <- colorNumeric(palette = "YlOrRd", domain = us_wgs84$area_km2)
+
+labels <- sprintf(
+  "<b>%s</b><br>Area: %s km²",
+  us_wgs84$name,
+  formatC(round(us_wgs84$area_km2), big.mark = ",", format = "d")
+) |> lapply(htmltools::HTML)
+
+leaflet(us_wgs84) |>
+  addProviderTiles("Esri.WorldGrayCanvas") |>
+  addPolygons(
+    fillColor   = ~pal(area_km2),
+    weight      = 1,
+    opacity     = 1,
+    color       = "white",
+    fillOpacity = 0.75,
+    highlightOptions = highlightOptions(
+      weight      = 3,
+      color       = "#E74C3C",
+      fillOpacity = 0.9,
+      bringToFront = TRUE
+    ),
+    label   = labels,
+    labelOptions = labelOptions(
+      style     = list("font-weight" = "normal", padding = "3px 8px"),
+      textsize  = "14px",
+      direction = "auto"
+    )
+  ) |>
+  addLegend(
+    pal      = pal,
+    values   = ~area_km2,
+    opacity  = 0.8,
+    title    = "Area (km²)",
+    position = "bottomright",
+    labFormat = labelFormat(big.mark = ",")
+  )
+```
+
+## 11.4 Circle Markers with Popups
+
+```{r}
+#| label: leaflet-cities
+#| fig-cap: "Major world cities as proportional circles on a leaflet map."
+
+cities_wgs84 <- cities   # already in WGS84
+
+coords <- st_coordinates(cities_wgs84)
+cities_df <- cbind(
+  st_drop_geometry(cities_wgs84),
+  lon = coords[, "X"],
+  lat = coords[, "Y"]
+)
+
+pal_cities <- colorNumeric("plasma", domain = cities_df$pop_m, reverse = TRUE)
+
+leaflet(cities_df) |>
+  addProviderTiles("Esri.WorldGrayCanvas") |>
+  addCircleMarkers(
+    lng         = ~lon,
+    lat         = ~lat,
+    radius      = ~sqrt(pop_m) * 4,
+    fillColor   = ~pal_cities(pop_m),
+    fillOpacity = 0.8,
+    color       = "white",
+    weight      = 1,
+    popup       = ~paste0(
+      "<b>", city, "</b><br>",
+      "Population: ", round(pop_m, 1), " million<br>",
+      "Lat: ", round(lat, 4), "°  Lon: ", round(lon, 4), "°"
+    ),
+    label       = ~city
+  ) |>
+  addLegend(
+    pal    = pal_cities,
+    values = ~pop_m,
+    title  = "Population<br>(millions)",
+    position = "bottomright"
+  )
+```
+
+------------------------------------------------------------------------
+
+# 12. CRS Quick Reference Cheat Sheet
+
+```{r}
+#| label: fig-cheatsheet
+#| fig-cap: "CRS quick-reference cheat sheet."
+#| echo: false
+
+cheat <- data.frame(
+  EPSG = c("4326", "3857", "4269", "32617", "5070", "4230"),
+  Name = c("WGS84", "Web Mercator", "NAD83",
+           "UTM Zone 17N (WGS84)", "Conus Albers (NAD83)",
+           "European Datum 1950"),
+  Type = c("Geographic", "Projected", "Geographic",
+           "Projected", "Projected", "Geographic"),
+  Units = c("Degrees", "Metres", "Degrees",
+            "Metres", "Metres", "Degrees"),
+  `Best For` = c("GPS / GeoJSON / Input to leaflet",
+                 "Web tile display (Google, OSM)",
+                 "US govt datasets",
+                 "Distance/area in Ohio & eastern US",
+                 "US thematic maps",
+                 "Legacy European data"),
+  stringsAsFactors = FALSE,
+  check.names = FALSE
+)
+
+knitr::kable(cheat, align = c("c","l","c","c","l"),
+             caption = "Commonly used EPSG codes in R geospatial workflows")
+```
+
+------------------------------------------------------------------------
+
+# 13. Summary & Key Takeaways
+
+| Concept | Key Point |
+|---------------------------------|---------------------------------------|
+| **Datum** | Mathematical model (ellipsoid + origin) anchoring coordinates to Earth |
+| **WGS84** | The global standard datum used by GPS, Google Maps, Bing Maps |
+| **EPSG:4326** | WGS84 geographic CRS — input format for `leaflet` and GeoJSON |
+| **EPSG:3857** | Web Mercator — how tiles are *displayed* in browsers |
+| **DMS → DD** | `DD = degrees + minutes/60 + seconds/3600` (negative for S/W) |
+| **`st_transform()`** | The `sf` function to reproject between CRS |
+| **Always project** | Before computing distances or areas, transform to a metre-based CRS |
+| **`geom_sf`** | Drop-in `ggplot2` layer for `sf` objects; handles CRS automatically |
+| **`leaflet`** | Interactive maps; always supply data in WGS84 |
+
+------------------------------------------------------------------------
+
+# 14. Real-World Application: Fetching Tax Parcels from a REST API
+
+## Downloading a Tax Parcel by PIN from the Lake County ArcGIS REST API
+
+Instead of manually clicking through the Tax Parcel Viewer website, you
+can query the Lake County GIS server directly from R using its public
+ArcGIS REST API. This means you can fetch any parcel's geometry and
+property data with a single function call, using nothing but a PIN
+number.
+
+### What Is an ArcGIS REST API?
+
+Lake County (like most US counties) publishes its GIS data through an
+**ArcGIS MapServer** — a web service that accepts HTTP requests and
+returns spatial data. The server exposes a `/query` endpoint on each
+layer that accepts SQL-style filters and returns GeoJSON.
+
+The Tax Parcel Viewer you use manually
+(`maps.lakecountyil.gov/TaxParcelViewer`) is just a web front-end that
+calls these same endpoints behind the scenes. We can call them directly.
+
+### The Two Useful Layers
+
+Lake County exposes two relevant layers on different services:
+
+| Layer | Service | Fields | Best for |
+|------------------|------------------|------------------|------------------|
+| **Tax Parcels** (Layer 14) | `CCAO/TaxParcelViewer` | `Name` (PIN), geometry, area | Geometry only |
+| **Tax Parcel Information** (Layer 12) | `GISMapping/WABParcels` | `PIN` + 100+ property fields | Full property data |
+
+We will use **Layer 12 (WABParcels)** because it returns the geometry
+*and* rich attribute data — address, taxpayer, assessed values, building
+characteristics, zoning, school/fire/park districts, and more — all in
+one call.
+
+```         
+Base URL:
+https://maps.lakecountyil.gov/arcgis/rest/services/GISMapping/WABParcels/MapServer/12/query
+```
+
+### The Query Parameters
+
+An ArcGIS REST query is just a URL with parameters. The key ones are:
+
+| Parameter | Value | Meaning |
+|----|----|----|
+| `where` | `PIN = '0720401010'` | SQL filter — match this PIN |
+| `outFields` | `*` | Return all attribute fields |
+| `returnGeometry` | `true` | Include the polygon geometry |
+| `outSR` | `4326` | Return coords in WGS84 (for sf/leaflet) |
+| `f` | `geojson` | Response format |
+
+> **Important:** ArcGIS MapServer does not reliably honour URL query
+> parameters when called via a browser GET request from R's
+> `download.file()`. Use `httr::POST()` instead, which sends the
+> parameters in the request body. This is how the Lake County viewer
+> itself calls the API.
+
+### R Code — Fetching a Parcel by PIN
+
+```{r}
+#| label: parcel-api-fetch
+#| code-fold: false
+
+# install.packages(c("httr", "sf", "jsonlite"))
+library(httr)
+library(sf)
+library(jsonlite)
+
+#' Fetch a Lake County IL tax parcel by PIN from the ArcGIS REST API
+#'
+#' @param pin  10-digit PIN number as a string, e.g. "0720401010"
+#' @return  An sf object (polygon) with all parcel attributes, or NULL on error
+fetch_parcel_by_pin <- function(pin) {
+
+  base_url <- paste0(
+    "https://maps.lakecountyil.gov/arcgis/rest/services/",
+    "GISMapping/WABParcels/MapServer/12/query"
+  )
+
+  # POST the query — more reliable than GET for ArcGIS servers
+  response <- httr::POST(
+    url  = base_url,
+    body = list(
+      where          = paste0("PIN = '", pin, "'"),
+      outFields      = "*",
+      returnGeometry = "true",
+      outSR          = "4326",       # WGS84 — compatible with sf and leaflet
+      f              = "geojson"
+    ),
+    encode = "form"                  # sends as application/x-www-form-urlencoded
+  )
+
+  # Check for HTTP errors
+  if (httr::http_error(response)) {
+    message("HTTP error: ", httr::status_code(response))
+    return(NULL)
+  }
+
+  # Parse the GeoJSON response
+  geojson_text <- httr::content(response, as = "text", encoding = "UTF-8")
+
+  # Check that features were returned
+  parsed <- jsonlite::fromJSON(geojson_text)
+  if (length(parsed$features) == 0) {
+    message("No parcel found for PIN: ", pin)
+    return(NULL)
+  }
+
+  # Read into an sf object
+  parcel <- sf::st_read(geojson_text, quiet = TRUE)
+
+  message(sprintf("PIN %s loaded: %d feature(s)", pin, nrow(parcel)))
+  return(parcel)
+}
+
+# --- Fetch the parcel ---
+parcel <- fetch_parcel_by_pin("0720401010")
+
+# --- Inspect the result ---
+cat("\n=== Parcel Summary ===\n")
+cat(sprintf("PIN:             %s\n",   parcel$PIN))
+cat(sprintf("Address:         %s\n",   parcel$situs_addr_line_1))
+cat(sprintf("City:            %s\n",   parcel$situs_addr_city))
+cat(sprintf("Taxpayer:        %s\n",   parcel$taxpayer_name))
+cat(sprintf("Property class:  %s\n",   parcel$class_desc_pardat))
+cat(sprintf("Lot area:        %.2f acres  (%.0f sq ft)\n",
+            parcel$CALCACRE, parcel$AREA_SQ_FT))
+cat(sprintf("Year built:      %s\n",   parcel$improve_year_built))
+cat(sprintf("Living sq ft:    %.0f\n", parcel$liv_sq_ft))
+cat(sprintf("Bedrooms:        %s\n",   parcel$bedroom_count))
+cat(sprintf("Zoning:          %s\n",   parcel$ZONING))
+cat(sprintf("Township:        %s\n",   parcel$TOWNSHIPNAME))
+cat(sprintf("School district: %s\n",   parcel$HIGH_NAME))
+cat(sprintf("Fire district:   %s\n",   parcel$FIRE_DIST))
+cat(sprintf("Assessed value (current year): $%s\n",
+            format(parcel$assess_total_taxyr, big.mark = ",")))
+```
+
+### Computing Area and Perimeter
+
+Once you have the parcel as an sf object you can compute area and
+perimeter the same way as with a local file — just transform to a
+projected CRS first so the results are in feet or metres.
+
+```{r}
+#| label: parcel-measurements
+#| code-fold: false
+
+library(sf)
+library(units)
+
+# Illinois State Plane East (EPSG:6455) — units are US survey feet
+parcel_ft <- st_transform(parcel, 6455)
+
+area_sqft  <- st_area(parcel_ft)
+area_acres <- set_units(area_sqft, acre)
+perim_ft   <- st_length(parcel_ft)
+
+cat(sprintf("Area:      %s sq ft\n",
+            format(round(as.numeric(area_sqft)), big.mark = ",")))
+cat(sprintf("Area:      %.4f acres\n",  as.numeric(area_acres)))
+cat(sprintf("Perimeter: %s ft  (fence length)\n",
+            format(round(as.numeric(perim_ft)),  big.mark = ",")))
+```
+
+### Viewing the Parcel on a Satellite Map
+
+```{r}
+#| label: parcel-leaflet-map
+#| message: false
+
+library(leaflet)
+
+# Parcel must be in WGS84 for leaflet (already is — outSR=4326 above)
+ctr <- st_coordinates(st_centroid(parcel))
+
+leaflet() |>
+  addProviderTiles("Esri.WorldImagery") |>
+  addPolygons(
+    data        = parcel,
+    color       = "yellow",
+    weight      = 3,
+    fill        = TRUE,
+    fillOpacity = 0.25,
+    popup       = paste0(
+      "<b>PIN:</b> ",      parcel$PIN,              "<br>",
+      "<b>Address:</b> ",  parcel$situs_addr_line_1, "<br>",
+      "<b>Taxpayer:</b> ", parcel$taxpayer_name,     "<br>",
+      "<b>Area:</b> ",     round(parcel$CALCACRE, 4), " acres"
+    )
+  ) |>
+  setView(lng = ctr[1], lat = ctr[2], zoom = 18)
+```
+
+### Saving the GeoJSON Locally
+
+If you want to save the parcel to disk (so you do not need to re-query
+the API every time you render the document), write it out with
+`st_write()`:
+
+```{r}
+#| label: parcel-save
+#| eval: false
+
+# Save to disk — creates "Tax Parcels.geojson" in your working directory
+sf::st_write(parcel, "Tax Parcels.geojson", driver = "GeoJSON",
+             delete_dsn = TRUE)
+
+# Read it back in later
+parcel <- sf::st_read("Tax Parcels.geojson", quiet = TRUE)
+```
+
+### Fetching Multiple Parcels at Once
+
+The function above handles one PIN at a time. For a batch of parcels,
+pass a vector of PINs and the SQL `IN` clause handles the rest:
+
+```{r}
+#| label: parcel-batch-fetch
+#| code-fold: false
+#| eval: false
+
+#' Fetch multiple Lake County parcels by PIN in a single API call
+#'
+#' @param pins  Character vector of 10-digit PIN numbers
+#' @return  An sf object containing all matching parcels
+fetch_parcels_batch <- function(pins) {
+
+  base_url <- paste0(
+    "https://maps.lakecountyil.gov/arcgis/rest/services/",
+    "GISMapping/WABParcels/MapServer/12/query"
+  )
+
+  # Build an SQL IN clause: PIN IN ('0720401010','0720401011')
+  pin_list <- paste0("'", pins, "'", collapse = ",")
+  where_clause <- paste0("PIN IN (", pin_list, ")")
+
+  response <- httr::POST(
+    url  = base_url,
+    body = list(
+      where          = where_clause,
+      outFields      = "*",
+      returnGeometry = "true",
+      outSR          = "4326",
+      f              = "geojson"
+    ),
+    encode = "form"
+  )
+
+  geojson_text <- httr::content(response, as = "text", encoding = "UTF-8")
+  parcels <- sf::st_read(geojson_text, quiet = TRUE)
+
+  message(sprintf("%d of %d PINs returned", nrow(parcels), length(pins)))
+  return(parcels)
+}
+
+# Example: fetch three neighbouring parcels
+my_pins   <- c("0720401010", "0720401011", "0720401012")
+my_parcel <- fetch_parcels_batch(my_pins)
+```
+
+### Key API Reference
+
+| Item | Value |
+|------------------------------------|------------------------------------|
+| **Service** | `GISMapping/WABParcels/MapServer/12` |
+| **Full query URL** | `https://maps.lakecountyil.gov/arcgis/rest/services/GISMapping/WABParcels/MapServer/12/query` |
+| **PIN field name** | `PIN` (10-digit string, no dashes) |
+| **Method** | HTTP POST with `application/x-www-form-urlencoded` body |
+| **Geometry CRS returned** | Set `outSR=4326` for WGS84; omit for native Web Mercator (EPSG:3857) |
+| **Max records per call** | 1,000 (use pagination for larger queries) |
+| **Authentication** | None — public endpoint, no API key required |
+| **Manual viewer** | `https://maps.lakecountyil.gov/TaxParcelViewer/` |
+
+> **Tip:** To explore the full list of available fields and test queries
+> interactively in your browser, visit the REST endpoint directly:
+> `https://maps.lakecountyil.gov/arcgis/rest/services/GISMapping/WABParcels/MapServer/12`
+
+------------------------------------------------------------------------
+
+# 15. Session Info
+
+```{r}
+#| label: session-info
+#| code-fold: true
+
+sessionInfo()
+```
+
+------------------------------------------------------------------------
+
+*Tutorial created with [Quarto](https://quarto.org) · Rendered:
+`r Sys.time()`*
